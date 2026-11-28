@@ -1781,6 +1781,21 @@ it('keeps former member slots aligned across a compacted official sheet', functi
 
     $response->assertOk();
     expect(substr_count($response->getContent(), 'data-user="' . $formerMember->id . '"'))->toBe(20);
+
+    DB::table('official_record_sheets')->insert(['group_id' => $group->id, 'date' => $date, 'sheet_no' => 2]);
+    foreach ([0, 1] as $compact) {
+        $saved = $this->get("/group/{$group->id}/records?date={$date}&sheet_no=1&compact_empty_slots={$compact}")->assertOk();
+        $dom = new DOMDocument();
+        @$dom->loadHTML($saved->getContent());
+        $xpath = new DOMXPath($dom);
+        $rows = $xpath->query('//div[@class="tate-row"]');
+        expect($rows->length)->toBe(5);
+        foreach ($rows as $row) {
+            $cells = $xpath->query('./div[contains(@class,"user-column")]/div[@data-user]', $row);
+            expect(array_map(fn ($cell) => (int) $cell->getAttribute('data-user'), iterator_to_array($cells)))
+                ->toBe([...array_fill(0, 4, $activeMember->id), ...array_fill(0, 4, $formerMember->id)]);
+        }
+    }
 });
 
 it('shows former member scores when no active lineup member remains', function () {

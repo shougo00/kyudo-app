@@ -286,36 +286,21 @@ class GroupRecordController extends Controller
         $displayLineupSlots = $this->officialDisplaySlots($lineupSlots, $officialCompactEmptySlots, $tateSize);
         $displayLineupTateSize = $this->officialDisplayTateSize($lineupSlots, $officialCompactEmptySlots, $tateSize);
 
-        if ($hasFormerRecordsOnCurrentSheet) {
+        if ($recordRows->isNotEmpty() && (!$isCurrentSheet || $lineupSlots->isEmpty() || $hasFormerRecordsOnCurrentSheet)) {
+            $positionedRecords = $recordRows->where('lineup_position', '>', 0)->sortBy('id');
+            $sheetMembers = $positionedRecords->isEmpty()
+                ? $recordRows
+                : $positionedRecords->concat($enteredRecords)->unique('user_id');
             [$displayLineupSlots, $displayLineupTateSize] = $this->officialSlotsFromRecordSnapshots(
-                $recordRows,
+                $sheetMembers,
                 $tateSize,
                 $officialCompactEmptySlots
             );
         }
 
         foreach ($tates as $tateNo) {
-            $tateRecords = $recordRows->where('tate_no', $tateNo);
-
-            if ($isCurrentSheet && ($lineupSlots->isNotEmpty() || $hasFormerRecordsOnCurrentSheet)) {
-                $officialTateSlots->put($tateNo, $displayLineupSlots);
-                $officialTateSizes->put($tateNo, $displayLineupTateSize);
-                continue;
-            }
-
-            if ($tateRecords->isEmpty()) {
-                $officialTateSlots->put($tateNo, $displayLineupSlots);
-                $officialTateSizes->put($tateNo, $displayLineupTateSize);
-                continue;
-            }
-
-            [$snapshotSlots, $snapshotTateSize] = $this->officialSlotsFromRecordSnapshots(
-                $tateRecords,
-                $tateSize,
-                $officialCompactEmptySlots
-            );
-            $officialTateSlots->put($tateNo, $snapshotSlots);
-            $officialTateSizes->put($tateNo, $snapshotTateSize);
+            $officialTateSlots->put($tateNo, $displayLineupSlots);
+            $officialTateSizes->put($tateNo, $displayLineupTateSize);
         }
         $lineupSlots = $displayLineupSlots;
 
