@@ -1,7 +1,6 @@
 <?php
 
 use App\Http\Controllers\ProfileController;
-use App\Http\Controllers\UserController;
 use Illuminate\Support\Facades\Route;
 use Illuminate\Support\Facades\Auth;
 use App\Http\Controllers\AvatarController;
@@ -73,11 +72,6 @@ Route::middleware([ 'verified'])->group(function () {
     Route::post('/admin/system/avatar-items', [AvatarItemController::class, 'store'])->name('admin.system.avatar-items.store');
     Route::patch('/admin/system/avatar-items/{item}', [AvatarItemController::class, 'update'])->name('admin.system.avatar-items.update');
     Route::get('/admin/system/avatar-items/export', [AvatarItemController::class, 'export'])->name('admin.system.avatar-items.export');
-
-    // 3️⃣ ユーザ管理画面
-    Route::get('/users', [UserController::class, 'index'])->name('users.index');
-    Route::post('/users/{user}/reset-password', [UserController::class, 'resetPassword'])->name('users.reset-password');
-    Route::delete('/users/{user}', [UserController::class, 'destroy'])->name('users.destroy');
 
    Route::get('/home', [RecordController::class, 'index'])->name('home');
 
