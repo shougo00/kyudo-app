@@ -6,6 +6,7 @@ use Illuminate\Http\Request;
 use App\Models\Avatar;
 use App\Models\Group;
 use App\Models\SystemSetting;
+use App\Models\User;
 use Illuminate\Support\Facades\DB;
 
 class GroupController extends Controller
@@ -13,7 +14,7 @@ class GroupController extends Controller
     private const INVITE_CODE_LENGTH = 5;
     private const INVITE_CODE_ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789';
     private const GROUP_CREATION_DISABLED_MESSAGE = 'グループ作成にはライセンスが必要です。管理者にご相談ください。';
-    private const LICENSE_GROUP_LOCK_MESSAGE = 'このライセンスでは指定されたグループにのみ参加できます。';
+    private const LICENSE_GROUP_CREATION_DENIED_MESSAGE = 'このライセンスではグループを作成できません。';
 
     // 一覧
     public function index()
@@ -36,8 +37,8 @@ class GroupController extends Controller
             return redirect('/groups')->with('error', self::GROUP_CREATION_DISABLED_MESSAGE);
         }
 
-        if ($this->licenseLockedGroupId(auth()->user())) {
-            return redirect('/groups')->with('error', self::LICENSE_GROUP_LOCK_MESSAGE);
+        if ($this->hasGroupRegistrationLicense(auth()->user())) {
+            return redirect('/groups')->with('error', self::LICENSE_GROUP_CREATION_DENIED_MESSAGE);
         }
 
         return view('groups.create');
@@ -50,8 +51,8 @@ class GroupController extends Controller
             return redirect('/groups')->with('error', self::GROUP_CREATION_DISABLED_MESSAGE);
         }
 
-        if ($this->licenseLockedGroupId(auth()->user())) {
-            return redirect('/groups')->with('error', self::LICENSE_GROUP_LOCK_MESSAGE);
+        if ($this->hasGroupRegistrationLicense(auth()->user())) {
+            return redirect('/groups')->with('error', self::LICENSE_GROUP_CREATION_DENIED_MESSAGE);
         }
 
         // ★すでにグループに所属してるかチェック
@@ -89,7 +90,7 @@ class GroupController extends Controller
     }
 
     // 参加処理
-   public function join(Request $request)
+    public function join(Request $request)
     {
         $request->merge([
             'invite_code' => strtoupper(trim((string) $request->invite_code)),
@@ -102,60 +103,43 @@ class GroupController extends Controller
             'invite_code.regex' => '招待コードは5桁の英数字で入力してください',
         ]);
 
-        $group = Group::where('invite_code', $request->invite_code)->first();
-
-        if (!$group) {
-            return back()->with('error', 'グループが見つかりません');
-        }
-
-        $licensedGroupId = $this->licenseLockedGroupId(auth()->user());
-
-        if ($licensedGroupId && (int) $group->id !== $licensedGroupId) {
-            return back()->with('error', self::LICENSE_GROUP_LOCK_MESSAGE);
-        }
-
         $userId = auth()->id();
-        $activeOtherMembership = DB::table('group_user')
-            ->where('user_id', $userId)
-            ->where('group_id', '<>', $group->id)
-            ->whereNull('deleted_at')
-            ->exists();
+        return DB::transaction(function () use ($request, $userId) {
+            User::whereKey($userId)->lockForUpdate()->firstOrFail(['id']);
+            $group = Group::where('invite_code', $request->invite_code)->lockForUpdate()->first();
 
-        if ($activeOtherMembership) {
-            return back()->with('error', 'すでに別のグループに参加しています');
-        }
+            if (!$group) {
+                return back()->with('error', 'グループが見つかりません');
+            }
 
-        $hasActiveMembership = DB::table('group_user')
-            ->where('group_id', $group->id)
-            ->where('user_id', $userId)
-            ->whereNull('deleted_at')
-            ->exists();
-        $membership = DB::table('group_user')
-            ->where('group_id', $group->id)
-            ->where('user_id', $userId)
-            ->orderByDesc('id')
-            ->first();
+            $memberships = DB::table('group_user')->where('user_id', $userId);
+            $activeMemberships = (clone $memberships)->whereNull('deleted_at');
 
-        if ($hasActiveMembership) {
-            return back()->with('error', '既に参加しています');
-        }
+            if ((clone $activeMemberships)->where('group_id', '<>', $group->id)->exists()) {
+                return back()->with('error', 'すでに別のグループに参加しています');
+            }
 
-        if ($this->groupIsFull($group)) {
-            return back()->with('error', "このグループは最大人数（{$group->max_members}人）に達しています");
-        }
+            if ($activeMemberships->where('group_id', $group->id)->exists()) {
+                return back()->with('error', '既に参加しています');
+            }
 
-        if ($membership) {
-            DB::table('group_user')
-                ->where('id', $membership->id)
-                ->update(['deleted_at' => null]);
-        } else {
-            DB::table('group_user')->insert([
-                'group_id' => $group->id,
-                'user_id' => $userId,
-            ]);
-        }
+            if ($this->groupIsFull($group)) {
+                return back()->with('error', "このグループは最大人数（{$group->max_members}人）に達しています");
+            }
 
-        return redirect('/groups');
+            $membership = $memberships->where('group_id', $group->id)->orderByDesc('id')->first();
+
+            if ($membership) {
+                DB::table('group_user')->where('id', $membership->id)->update(['deleted_at' => null]);
+            } else {
+                DB::table('group_user')->insert([
+                    'group_id' => $group->id,
+                    'user_id' => $userId,
+                ]);
+            }
+
+            return redirect('/groups');
+        }, 3);
     }
 
     private function generateInviteCode(): string
@@ -190,17 +174,9 @@ class GroupController extends Controller
         return $activeMemberCount >= $maxMembers;
     }
 
-    private function licenseLockedGroupId($user): ?int
+    private function hasGroupRegistrationLicense(User $user): bool
     {
-        if (!$user) {
-            return null;
-        }
-
-        $user->loadMissing('registrationLicenseCode');
-
-        return $user->registrationLicenseCode?->group_id
-            ? (int) $user->registrationLicenseCode->group_id
-            : null;
+        return $user->registrationLicenseCode?->group_id !== null;
     }
 
     public function leave(Group $group)

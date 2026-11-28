@@ -177,13 +177,13 @@ function renderOverallRateChart() {
                 x: {
                     type: 'linear', min: 1, max: dates.length,
                     grid: { display: false }, border: { display: false },
-                    ticks: { stepSize: 5, maxTicksLimit: 7, color: '#77818a', font: { size: 11 }, callback: value => value + '日' },
+                    ticks: { stepSize: 5, maxTicksLimit: 7, color: '#77818a', font: { size: 13 }, callback: value => value + '日' },
                 },
                 y: {
                     min: 0, max: 100,
                     border: { display: false },
                     grid: { color: '#e9edef' },
-                    ticks: { stepSize: 25, color: '#77818a', font: { size: 11 }, callback: value => value + '%', padding: 8 },
+                    ticks: { stepSize: 25, color: '#77818a', font: { size: 13 }, callback: value => value + '%', padding: 8 },
                 },
             },
             plugins: {
@@ -193,6 +193,8 @@ function renderOverallRateChart() {
                     displayColors: false,
                     backgroundColor: '#29353d',
                     padding: 11,
+                    titleFont: { size: 14 },
+                    bodyFont: { size: 14 },
                     callbacks: {
                         title: items => items.length ? Number(pageData.currentMonth.slice(5)) + '月' + items[0].parsed.x + '日' : '',
                         label: context => {

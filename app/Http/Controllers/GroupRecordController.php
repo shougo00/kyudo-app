@@ -72,7 +72,10 @@ class GroupRecordController extends Controller
                 $selectionReturnToOfficial = $request->input('return_to') === 'official';
                 $selectionMonth = $request->month ?? \Carbon\Carbon::parse($date)->format('Y-m');
                 $selectionSheetNo = max(1, (int) ($request->input('sheet_no') ?? 1));
-                $assignedMembers = MatchTeamMember::with(['user', 'officialRecord'])
+                $assignedMembers = MatchTeamMember::with([
+                        'user',
+                        'officialRecord' => fn ($query) => $query->linkedToMatchScope($groupId, 'official'),
+                    ])
                     ->where('match_team_id', $selectionTeam->id)
                     ->where('date', $date)
                     ->where('tate_no', $selectionTateNo)
@@ -111,15 +114,6 @@ class GroupRecordController extends Controller
             ->where('is_admin', false)
             ->pluck('id')
             ->values();
-        $historicalGroupUserIds = $this->historicalGroupUserIds($groupId);
-        $formerGroupUserIds = $historicalGroupUserIds
-            ->diff($activeGroupUserIds)
-            ->values();
-        $sheetLookupUserIds = $historicalGroupUserIds
-            ->merge($activeGroupUserIds)
-            ->unique()
-            ->values();
-        $currentSheetUserIds = $this->enteredOfficialRecordUserIds($formerGroupUserIds, $date);
 
         if ($lineup) {
             $this->syncLineupMembers($lineup, $group);
@@ -135,11 +129,6 @@ class GroupRecordController extends Controller
                 ->values();
 
             $users = $placedMembers->pluck('user')->filter()->values();
-            $currentSheetUserIds = $users
-                ->pluck('id')
-                ->merge($this->enteredOfficialRecordUserIds($formerGroupUserIds, $date))
-                ->unique()
-                ->values();
             $lineupSnapshotsByUserId = $placedMembers
                 ->mapWithKeys(fn($member) => [
                     $member->user_id => [
@@ -168,15 +157,16 @@ class GroupRecordController extends Controller
 
         $userIds = $users->pluck('id');
 
-        $preliminarySheetNos = $this->officialSheetNos($groupId, $date, $sheetLookupUserIds);
+        $preliminarySheetNos = $this->officialSheetNos($groupId, $date, $activeGroupUserIds);
         $this->trimFinalizedOfficialSheets(
-            $sheetLookupUserIds,
+            $groupId,
+            $activeGroupUserIds,
             $date,
             (int) ($preliminarySheetNos->max() ?? 1)
         );
-        $this->normalizeOfficialTateNos($date, $sheetLookupUserIds);
+        $this->normalizeOfficialTateNos($groupId, $date);
 
-        $sheetNos = $this->officialSheetNos($groupId, $date, $sheetLookupUserIds);
+        $sheetNos = $this->officialSheetNos($groupId, $date, $activeGroupUserIds);
         $requestedSheetNo = $request->filled('sheet_no') ? (int) $request->sheet_no : null;
         $defaultSheetNo = (int) ($sheetNos->max() ?? 1);
 
@@ -195,13 +185,9 @@ class GroupRecordController extends Controller
         }
 
         $isCurrentSheet = $activeSheetNo === (int) ($sheetNos->max() ?? 1);
-        $groupUserIds = $isCurrentSheet
-            ? $currentSheetUserIds
-            : $this->officialSheetRecordUserIds($sheetLookupUserIds, $date, $activeSheetNo);
-
-        if ($isCurrentSheet && $userIds->isEmpty()) {
-            $this->deleteEmptyOfficialSheetRecords($userIds, $date, $activeSheetNo);
-        }
+        $groupUserIds = $isCurrentSheet && $userIds->isNotEmpty()
+            ? $userIds
+            : $this->officialSheetRecordUserIds($groupId, $activeGroupUserIds, $date, $activeSheetNo, $isCurrentSheet);
 
         if ($isCurrentSheet) {
             $this->createInitialOfficialSheetRecordsIfNeeded(
@@ -209,22 +195,21 @@ class GroupRecordController extends Controller
                 $date,
                 $activeSheetNo,
                 $userIds,
-                $groupUserIds,
                 $maxTatesPerPage,
                 $lineupSnapshotsByUserId
             );
         }
 
-        $tates = Record::whereIn('user_id', $groupUserIds)
+        $tates = Record::officialForGroup($groupId)
+            ->whereIn('user_id', $groupUserIds)
             ->where('date', $date)
-            ->where('practice_type', $practiceType)
             ->where('official_sheet_no', $activeSheetNo)
             ->pluck('tate_no')
             ->unique()
             ->sort()
             ->values();
 
-        $tateDisplayOffset = $this->officialTateDisplayOffset($groupUserIds, $date, $activeSheetNo, $tates);
+        $tateDisplayOffset = $this->officialTateDisplayOffset($groupId, $groupUserIds, $date, $activeSheetNo, $tates);
         $activeSheetScoringMode = DB::table('official_record_sheets')
             ->where('group_id', $groupId)
             ->where('date', $date)
@@ -232,20 +217,19 @@ class GroupRecordController extends Controller
             ->value('scoring_mode') ?? 'hit_miss';
 
         if ($isCurrentSheet && $userIds->isNotEmpty() && $tates->isNotEmpty()) {
-            $this->ensureRecordsWithShots(
+            $this->ensureOfficialRecordsWithShots(
+                $groupId,
                 $userIds,
                 $date,
                 $tates,
-                $practiceType,
-                null,
                 $lineupSnapshotsByUserId,
                 true,
                 $activeSheetNo
             );
 
-            $tates = Record::whereIn('user_id', $groupUserIds)
+            $tates = Record::officialForGroup($groupId)
+                ->whereIn('user_id', $groupUserIds)
                 ->where('date', $date)
-                ->where('practice_type', $practiceType)
                 ->where('official_sheet_no', $activeSheetNo)
                 ->pluck('tate_no')
                 ->unique()
@@ -254,9 +238,9 @@ class GroupRecordController extends Controller
         }
 
         $recordRows = Record::with(['shots', 'user'])
+            ->officialForGroup($groupId)
             ->whereIn('user_id', $groupUserIds)
             ->where('date', $date)
-            ->where('practice_type', $practiceType)
             ->where('official_sheet_no', $activeSheetNo)
             ->get();
         $hasEnteredOfficialShots = $recordRows
@@ -264,11 +248,6 @@ class GroupRecordController extends Controller
                 ->contains(fn($shot) => !is_null($shot->result) || !is_null($shot->numeric_score)));
 
         $records = $recordRows->groupBy('user_id');
-        $placedUserIds = $users
-            ->pluck('id')
-            ->map(fn($id) => (int) $id)
-            ->unique()
-            ->values();
         $users = $users
             ->merge($recordRows->pluck('user')->filter())
             ->filter()
@@ -293,60 +272,18 @@ class GroupRecordController extends Controller
             }
         }
 
-        $officialDailySummaries = $this->officialDailySummaries($sheetLookupUserIds, $date);
+        $officialDailySummaries = $this->officialDailySummaries($groupId, $activeGroupUserIds, $date);
 
         $officialTateSlots = collect();
         $officialTateSizes = collect();
         $displayLineupSlots = $this->officialDisplaySlots($lineupSlots, $officialCompactEmptySlots, $tateSize);
         $displayLineupTateSize = $this->officialDisplayTateSize($lineupSlots, $officialCompactEmptySlots, $tateSize);
-        $currentSheetSnapshotUserIds = $placedUserIds
-            ->merge($formerGroupUserIds)
-            ->unique()
-            ->values();
-        $currentSheetSnapshotRecords = $recordRows
-            ->filter(fn($record) => !is_null($record->lineup_position)
-                && $currentSheetSnapshotUserIds->contains((int) $record->user_id))
-            ->values();
-        $hasEnteredFormerMemberRecordOnSheet = $isCurrentSheet
-            && $currentSheetSnapshotRecords->contains(fn($record) => $formerGroupUserIds->contains((int) $record->user_id)
-                && $this->recordHasEnteredShots($record));
-
         foreach ($tates as $tateNo) {
-            $tateRecords = $recordRows
-                ->where('tate_no', $tateNo)
-                ->filter(fn($record) => !is_null($record->lineup_position));
+            $tateRecords = $recordRows->where('tate_no', $tateNo);
 
             if ($isCurrentSheet && $lineupSlots->isNotEmpty()) {
-                if ($hasEnteredFormerMemberRecordOnSheet) {
-                    [$snapshotSlots, $snapshotTateSize] = $this->officialSlotsFromRecordSnapshots(
-                        $currentSheetSnapshotRecords,
-                        $tateSize,
-                        $officialCompactEmptySlots
-                    );
-                    $officialTateSlots->put($tateNo, $snapshotSlots);
-                    $officialTateSizes->put($tateNo, $snapshotTateSize);
-                    continue;
-                }
-
                 $officialTateSlots->put($tateNo, $displayLineupSlots);
                 $officialTateSizes->put($tateNo, $displayLineupTateSize);
-                continue;
-            }
-
-            if ($isCurrentSheet && $lineupSlots->isEmpty()) {
-                if ($tateRecords->isNotEmpty()) {
-                    [$snapshotSlots, $snapshotTateSize] = $this->officialSlotsFromRecordSnapshots(
-                        $tateRecords,
-                        $tateSize,
-                        $officialCompactEmptySlots
-                    );
-                    $officialTateSlots->put($tateNo, $snapshotSlots);
-                    $officialTateSizes->put($tateNo, $snapshotTateSize);
-                    continue;
-                }
-
-                $officialTateSlots->put($tateNo, collect());
-                $officialTateSizes->put($tateNo, $tateSize);
                 continue;
             }
 
@@ -444,13 +381,17 @@ class GroupRecordController extends Controller
         $canEditGroupRecords = true;
         $matchTeamColorsById = $this->matchTeamColorsById($group);
         $matchAttendanceByUserId = $this->attendanceMembersByUserId($group, $date);
+        $linkedRecord = fn ($query) => $query->linkedToMatchScope($groupId, $matchRecordScope);
         $teams = MatchTeam::withTrashed()
-            ->with(['members' => function ($q) use ($date) {
-                $q->where('date', $date)->with(['user', 'officialRecord.shots']);
+            ->with(['members' => function ($q) use ($date, $linkedRecord) {
+                $q->where('date', $date)->with([
+                    'user',
+                    'officialRecord' => fn ($query) => $linkedRecord($query)->with('shots'),
+                ]);
             }])
             ->where('group_id', $groupId)
             ->where('record_scope', $matchRecordScope)
-            ->where(function ($q) use ($date) {
+            ->where(function ($q) use ($date, $linkedRecord) {
                 $q->whereNull('deleted_at')
                     ->orWhereHas('records', function ($recordQuery) use ($date) {
                         $recordQuery->where('date', $date)
@@ -459,9 +400,9 @@ class GroupRecordController extends Controller
                                     ->orWhereNotNull('numeric_score');
                             });
                     })
-                    ->orWhereHas('members', function ($memberQuery) use ($date) {
+                    ->orWhereHas('members', function ($memberQuery) use ($date, $linkedRecord) {
                         $memberQuery->where('date', $date)
-                            ->whereNotNull('official_record_id');
+                            ->whereHas('officialRecord', $linkedRecord);
                     });
             })
             ->orderByRaw('CASE WHEN deleted_at IS NULL THEN 1 ELSE 0 END')
@@ -575,7 +516,7 @@ class GroupRecordController extends Controller
                                 ->first())
                             : null;
                         $record = $member?->officialRecord ?: $legacyRecord;
-                        $recordSource = $member?->official_record_id
+                        $recordSource = $member?->officialRecord
                             ? ($matchRecordScope === 'self' ? 'self' : 'official')
                             : ($legacyRecord ? 'match' : null);
                         $scoringMode = $recordSource === 'official'
@@ -668,9 +609,9 @@ class GroupRecordController extends Controller
             ->where('record_scope', $matchRecordScope)
             ->pluck('id');
         $memberLineupDates = MatchTeamMember::whereIn('match_team_id', $scopeTeamIds)
-            ->where(function ($query) {
+            ->where(function ($query) use ($linkedRecord) {
                 $query->whereNotNull('position')
-                    ->orWhereNotNull('official_record_id');
+                    ->orWhereHas('officialRecord', $linkedRecord);
             })
             ->whereYear('date', \Carbon\Carbon::parse($month . '-01')->year)
             ->whereMonth('date', \Carbon\Carbon::parse($month . '-01')->month)
@@ -747,30 +688,23 @@ class GroupRecordController extends Controller
         ));
     }
 
-    public function addTate(Request $request, $groupId)
-    {
-        return $this->addTateForType($request, $groupId, 'official');
-    }
-
     private function createInitialOfficialSheetRecordsIfNeeded(
         Group $group,
         string $date,
         int $activeSheetNo,
         $userIds,
-        $groupUserIds,
         int $maxTatesPerPage,
         $lineupSnapshotsByUserId
     ): void {
         $userIds = collect($userIds)->values();
-        $groupUserIds = collect($groupUserIds)->values();
 
-        if ($userIds->isEmpty() || $groupUserIds->isEmpty()) {
+        if ($userIds->isEmpty()) {
             return;
         }
 
-        $currentSheetTates = Record::whereIn('user_id', $groupUserIds)
+        $currentSheetTates = Record::officialForGroup($group->id)
+            ->whereIn('user_id', $userIds)
             ->where('date', $date)
-            ->where('practice_type', 'official')
             ->where('official_sheet_no', $activeSheetNo)
             ->pluck('tate_no')
             ->unique()
@@ -781,9 +715,8 @@ class GroupRecordController extends Controller
             return;
         }
 
-        $maxTate = Record::whereIn('user_id', $groupUserIds)
+        $maxTate = Record::officialForGroup($group->id)
             ->where('date', $date)
-            ->where('practice_type', 'official')
             ->max('tate_no');
         $startTate = $maxTate ? $maxTate + 1 : 1;
         $remainingSlots = $maxTatesPerPage - $currentSheetTates->count();
@@ -802,29 +735,28 @@ class GroupRecordController extends Controller
             ]
         );
 
-        $this->ensureRecordsWithShots(
+        $this->ensureOfficialRecordsWithShots(
+            $group->id,
             $userIds,
             $date,
             $tates,
-            'official',
-            null,
             $lineupSnapshotsByUserId,
             true,
             $activeSheetNo
         );
     }
 
-    private function trimEmptyOfficialTatesAfterLastEntered($groupUserIds, string $date, int $sheetNo): void
+    private function trimEmptyOfficialTatesAfterLastEntered(int $groupId, $groupUserIds, string $date, int $sheetNo): void
     {
-        $latestEnteredTate = $this->latestEnteredOfficialTateNo($groupUserIds, $date, $sheetNo);
+        $latestEnteredTate = $this->latestEnteredOfficialTateNo($groupId, $groupUserIds, $date, $sheetNo);
 
         if (!$latestEnteredTate) {
             return;
         }
 
-        $recordIds = Record::whereIn('user_id', $groupUserIds)
+        $recordIds = Record::officialForGroup($groupId)
+            ->whereIn('user_id', $groupUserIds)
             ->where('date', $date)
-            ->where('practice_type', 'official')
             ->where('official_sheet_no', $sheetNo)
             ->where('tate_no', '>', $latestEnteredTate)
             ->whereDoesntHave('shots', function ($query) {
@@ -844,17 +776,17 @@ class GroupRecordController extends Controller
         Record::whereIn('id', $recordIds)->delete();
     }
 
-    private function moveLinkedEmptyOfficialTatesAfterLastEntered($groupUserIds, string $date, int $fromSheetNo, int $toSheetNo): void
+    private function moveLinkedEmptyOfficialTatesAfterLastEntered(int $groupId, $groupUserIds, string $date, int $fromSheetNo, int $toSheetNo): void
     {
-        $latestEnteredTate = $this->latestEnteredOfficialTateNo($groupUserIds, $date, $fromSheetNo);
+        $latestEnteredTate = $this->latestEnteredOfficialTateNo($groupId, $groupUserIds, $date, $fromSheetNo);
 
         if (!$latestEnteredTate) {
             return;
         }
 
-        $recordIds = Record::whereIn('user_id', $groupUserIds)
+        $recordIds = Record::officialForGroup($groupId)
+            ->whereIn('user_id', $groupUserIds)
             ->where('date', $date)
-            ->where('practice_type', 'official')
             ->where('official_sheet_no', $fromSheetNo)
             ->where('tate_no', '>', $latestEnteredTate)
             ->whereDoesntHave('shots', function ($query) {
@@ -876,11 +808,11 @@ class GroupRecordController extends Controller
         ]);
     }
 
-    private function latestEnteredOfficialTateNo($groupUserIds, string $date, int $sheetNo): ?int
+    private function latestEnteredOfficialTateNo(int $groupId, $groupUserIds, string $date, int $sheetNo): ?int
     {
-        $latestEnteredTate = Record::whereIn('user_id', $groupUserIds)
+        $latestEnteredTate = Record::officialForGroup($groupId)
+            ->whereIn('user_id', $groupUserIds)
             ->where('date', $date)
-            ->where('practice_type', 'official')
             ->where('official_sheet_no', $sheetNo)
             ->whereHas('shots', function ($query) {
                 $query->whereNotNull('result')
@@ -891,39 +823,15 @@ class GroupRecordController extends Controller
         return $latestEnteredTate ? (int) $latestEnteredTate : null;
     }
 
-    private function deleteEmptyOfficialSheetRecords($groupUserIds, string $date, int $activeSheetNo): void
-    {
-        $recordIds = Record::whereIn('user_id', $groupUserIds)
-            ->where('date', $date)
-            ->where('practice_type', 'official')
-            ->where('official_sheet_no', $activeSheetNo)
-            ->whereDoesntHave('shots', function ($query) {
-                $query
-                    ->whereNotNull('result')
-                    ->orWhereNotNull('numeric_score');
-            })
-            ->whereNotIn('id', MatchTeamMember::query()
-                ->whereNotNull('official_record_id')
-                ->select('official_record_id'))
-            ->pluck('id');
-
-        if ($recordIds->isEmpty()) {
-            return;
-        }
-
-        Shot::whereIn('record_id', $recordIds)->delete();
-        Record::whereIn('id', $recordIds)->delete();
-    }
-
-    private function trimFinalizedOfficialSheets($groupUserIds, string $date, int $currentSheetNo): void
+    private function trimFinalizedOfficialSheets(int $groupId, $groupUserIds, string $date, int $currentSheetNo): void
     {
         if ($currentSheetNo <= 1) {
             return;
         }
 
-        Record::whereIn('user_id', $groupUserIds)
+        Record::officialForGroup($groupId)
+            ->whereIn('user_id', $groupUserIds)
             ->where('date', $date)
-            ->where('practice_type', 'official')
             ->where('official_sheet_no', '<', $currentSheetNo)
             ->pluck('official_sheet_no')
             ->filter()
@@ -931,6 +839,7 @@ class GroupRecordController extends Controller
             ->sort()
             ->values()
             ->each(fn($sheetNo) => $this->trimEmptyOfficialTatesAfterLastEntered(
+                $groupId,
                 $groupUserIds,
                 $date,
                 (int) $sheetNo
@@ -948,9 +857,9 @@ class GroupRecordController extends Controller
             ->where('is_admin', false)
             ->pluck('id')
             ->values();
-        $hasEnteredOfficialShots = Record::whereIn('user_id', $activeGroupUserIds)
+        $hasEnteredOfficialShots = Record::officialForGroup($groupId)
+            ->whereIn('user_id', $activeGroupUserIds)
             ->where('date', $date)
-            ->where('practice_type', 'official')
             ->where('official_sheet_no', $activeSheetNo)
             ->whereHas('shots', function ($query) {
                 $query->whereNotNull('result')
@@ -968,13 +877,14 @@ class GroupRecordController extends Controller
 
         $nextSheetNo = $activeSheetNo + 1;
         $this->moveLinkedEmptyOfficialTatesAfterLastEntered(
+            $groupId,
             $activeGroupUserIds,
             $date,
             $activeSheetNo,
             $nextSheetNo
         );
 
-        $this->trimEmptyOfficialTatesAfterLastEntered($activeGroupUserIds, $date, $activeSheetNo);
+        $this->trimEmptyOfficialTatesAfterLastEntered($groupId, $activeGroupUserIds, $date, $activeSheetNo);
         $this->captureOfficialSheetLineup($group, $date, $activeSheetNo);
 
         DB::table('official_record_sheets')->updateOrInsert(
@@ -1126,7 +1036,10 @@ class GroupRecordController extends Controller
             $sourceMembers = $team->members()
                 ->where('date', $date)
                 ->where('tate_no', $sourceTate)
-                ->with(['officialRecord.shots', 'user'])
+                ->with([
+                    'officialRecord' => fn ($query) => $query->linkedToMatchScope($groupId, 'official')->with('shots'),
+                    'user',
+                ])
                 ->get();
             $activeSourceMembers = $sourceMembers
                 ->filter(fn($member) => !is_null($member->position)
@@ -1337,12 +1250,11 @@ class GroupRecordController extends Controller
             ->where('is_admin', false)
             ->pluck('users.id');
 
-        $sheetShots = Shot::whereHas('record', function ($query) use ($groupUserIds, $validated) {
-            $query->whereIn('user_id', $groupUserIds)
-                ->where('date', $validated['date'])
-                ->where('practice_type', 'official')
-                ->where('official_sheet_no', $validated['sheet_no']);
-        });
+        $sheetShots = Shot::whereHas('record', fn ($query) => $query
+            ->officialForGroup($groupId)
+            ->whereIn('user_id', $groupUserIds)
+            ->where('date', $validated['date'])
+            ->where('official_sheet_no', $validated['sheet_no']));
 
         if ($validated['scoring_mode'] === 'numeric' && (clone $sheetShots)->whereNotNull('result')->exists()) {
             return response()->json([
@@ -1410,7 +1322,7 @@ class GroupRecordController extends Controller
             ->whereKey($validated['record_id'])
             ->whereIn('user_id', $groupUserIds)
             ->where('date', $validated['date'])
-            ->where('practice_type', 'official')
+            ->officialForGroup($team->group_id)
             ->firstOrFail();
 
         $this->ensureRecordHasFourShots($record);
@@ -1476,18 +1388,16 @@ class GroupRecordController extends Controller
         ]);
     }
 
-    private function addTateForType(Request $request, $groupId, string $practiceType)
+    public function addTate(Request $request, $groupId)
     {
-        $this->checkGroupAccess($groupId, $practiceType === 'official', $practiceType === 'official');
+        $this->checkGroupAccess($groupId, true, true);
 
         $group = Group::with('users')->findOrFail($groupId);
         $date = $request->date ?? date('Y-m-d');
         $activeSheetNo = max(1, (int) ($request->sheet_no ?? 1));
         $maxTatesPerPage = max(1, (int) ($group->official_tates_per_page ?? 5));
-        $redirectPath = $practiceType === 'match'
-            ? "/group/{$groupId}/match-records"
-            : "/group/{$groupId}/records";
-        $compactQuery = $practiceType === 'official' && $request->has('compact_empty_slots')
+        $redirectPath = "/group/{$groupId}/records";
+        $compactQuery = $request->has('compact_empty_slots')
             ? '&compact_empty_slots=' . ($request->boolean('compact_empty_slots', true) ? '1' : '0')
             : '';
 
@@ -1506,10 +1416,6 @@ class GroupRecordController extends Controller
         $activeGroupUserIds = $group->users
             ->where('is_admin', false)
             ->pluck('id')
-            ->values();
-        $sheetLookupUserIds = $this->historicalGroupUserIds($groupId)
-            ->merge($activeGroupUserIds)
-            ->unique()
             ->values();
 
         $placedMembers = $lineup->members
@@ -1532,28 +1438,26 @@ class GroupRecordController extends Controller
         $userIds = $users->pluck('id');
         $groupUserIds = $activeGroupUserIds;
 
-        if ($practiceType === 'official') {
-            $sheetNos = $this->officialSheetNos($groupId, $date, $sheetLookupUserIds);
-            $latestSheetNo = (int) ($sheetNos->max() ?? 1);
+        $sheetNos = $this->officialSheetNos($groupId, $date, $activeGroupUserIds);
+        $latestSheetNo = (int) ($sheetNos->max() ?? 1);
 
-            if ($activeSheetNo < $latestSheetNo) {
-                return redirect("{$redirectPath}?date={$date}&sheet_no={$activeSheetNo}{$compactQuery}");
-            }
-
-            $this->trimFinalizedOfficialSheets($sheetLookupUserIds, $date, $latestSheetNo);
-            $this->normalizeOfficialTateNos($date, $sheetLookupUserIds);
+        if ($activeSheetNo < $latestSheetNo) {
+            return redirect("{$redirectPath}?date={$date}&sheet_no={$activeSheetNo}{$compactQuery}");
         }
 
-        $currentSheetTates = Record::whereIn('user_id', $groupUserIds)
+        $this->trimFinalizedOfficialSheets($groupId, $activeGroupUserIds, $date, $latestSheetNo);
+        $this->normalizeOfficialTateNos($groupId, $date);
+
+        $currentSheetTates = Record::officialForGroup($groupId)
+            ->whereIn('user_id', $groupUserIds)
             ->where('date', $date)
-            ->where('practice_type', $practiceType)
-            ->when($practiceType === 'official', fn($query) => $query->where('official_sheet_no', $activeSheetNo))
+            ->where('official_sheet_no', $activeSheetNo)
             ->pluck('tate_no')
             ->unique()
             ->sort()
             ->values();
 
-        if ($practiceType === 'official' && $currentSheetTates->count() >= $maxTatesPerPage) {
+        if ($currentSheetTates->count() >= $maxTatesPerPage) {
             return redirect("{$redirectPath}?date={$date}&sheet_no={$activeSheetNo}{$compactQuery}");
         }
 
@@ -1566,12 +1470,11 @@ class GroupRecordController extends Controller
             ]);
 
         if ($currentSheetTates->isNotEmpty()) {
-            $this->ensureRecordsWithShots($userIds, $date, $currentSheetTates, $practiceType, null, $lineupSnapshotsByUserId, true, $activeSheetNo);
+            $this->ensureOfficialRecordsWithShots($groupId, $userIds, $date, $currentSheetTates, $lineupSnapshotsByUserId, true, $activeSheetNo);
         }
 
-        $maxTate = Record::whereIn('user_id', $groupUserIds)
+        $maxTate = Record::officialForGroup($groupId)
             ->where('date', $date)
-            ->where('practice_type', $practiceType)
             ->max('tate_no');
 
         $newTate = $maxTate ? $maxTate + 1 : 1;
@@ -1588,11 +1491,9 @@ class GroupRecordController extends Controller
             ]
         );
 
-        $this->ensureRecordsWithShots($userIds, $date, collect([$newTate]), $practiceType, null, $lineupSnapshotsByUserId, false, $activeSheetNo);
+        $this->ensureOfficialRecordsWithShots($groupId, $userIds, $date, collect([$newTate]), $lineupSnapshotsByUserId, false, $activeSheetNo);
 
-        $sheetQuery = $practiceType === 'official' ? "&sheet_no={$activeSheetNo}" : '';
-
-        return redirect("{$redirectPath}?date={$date}{$sheetQuery}{$compactQuery}");
+        return redirect("{$redirectPath}?date={$date}&sheet_no={$activeSheetNo}{$compactQuery}");
     }
 
     public function updateShot(Request $request, $id, ShotUpdater $updater)
@@ -1602,9 +1503,15 @@ class GroupRecordController extends Controller
         $record = $shot->record;
 
         $groupId = $updater->groupIdFor($record);
+        $isOfficial = $record->practice_type === 'official';
+        abort_if($isOfficial && !$groupId, 404);
 
         if ($groupId) {
-            $this->checkGroupAccess($groupId, $record->practice_type === 'official', $record->practice_type === 'official');
+            $this->checkGroupAccess($groupId, $isOfficial, $isOfficial);
+        }
+
+        if ($isOfficial) {
+            abort_unless(Record::officialForGroup($groupId)->forCurrentGroupMembers($groupId)->whereKey($record->id)->exists(), 404);
         }
 
         $values = $request->validate([
@@ -1674,8 +1581,11 @@ class GroupRecordController extends Controller
     private function latestMatchAssignmentsByRecordId(Group $group, string $date, $matchTeamColorsById)
     {
         return MatchTeam::withTrashed()
-            ->with(['members' => fn($query) => $query->where('date', $date)])
+            ->with(['members' => fn ($query) => $query->where('date', $date)->with([
+                'officialRecord' => fn ($record) => $record->linkedToMatchScope($group->id, 'official')->select('id'),
+            ])])
             ->where('group_id', $group->id)
+            ->where('record_scope', 'official')
             ->whereHas('members', fn($query) => $query->where('date', $date))
             ->orderBy('sort_order')
             ->orderBy('id')
@@ -1694,7 +1604,7 @@ class GroupRecordController extends Controller
                 return $team->members
                     ->where('tate_no', $latestTateNo)
                     ->whereNotNull('position')
-                    ->whereNotNull('official_record_id')
+                    ->whereNotNull('officialRecord')
                     ->where('is_absent', false)
                     ->sortBy('position')
                     ->map(fn($member) => [
@@ -1715,7 +1625,9 @@ class GroupRecordController extends Controller
     private function officialMatchTeamControls(Group $group, string $date, $matchTeamColorsById)
     {
         $teams = MatchTeam::with([
-                'members' => fn($query) => $query->where('date', $date)->with('officialRecord.shots'),
+                'members' => fn ($query) => $query->where('date', $date)->with([
+                    'officialRecord' => fn ($record) => $record->linkedToMatchScope($group->id, 'official')->with('shots'),
+                ]),
                 'tateMetas' => fn($query) => $query->where('date', $date),
             ])
             ->where('group_id', $group->id)
@@ -1897,7 +1809,7 @@ class GroupRecordController extends Controller
         $linkedOfficialRecordIds = MatchTeamMember::where('match_team_id', $team->id)
             ->where('date', $date)
             ->where('tate_no', $tateNo)
-            ->whereNotNull('official_record_id')
+            ->whereHas('officialRecord', fn ($query) => $query->linkedToMatchScope($team->group_id, $team->record_scope))
             ->pluck('official_record_id');
 
         if ($linkedOfficialRecordIds->isNotEmpty() && $this->recordIdsHaveEnteredScore($linkedOfficialRecordIds)) {
@@ -1959,7 +1871,7 @@ class GroupRecordController extends Controller
         return '&' . http_build_query($params);
     }
 
-    private function enteredOfficialRecordUserIds($userIds, string $date)
+    private function officialSheetRecordUserIds(int $groupId, $userIds, string $date, int $sheetNo, bool $enteredOnly)
     {
         $userIds = collect($userIds)
             ->filter()
@@ -1971,42 +1883,19 @@ class GroupRecordController extends Controller
             return collect();
         }
 
-        return Record::whereIn('user_id', $userIds)
+        return Record::officialForGroup($groupId)
+            ->whereIn('user_id', $userIds)
             ->where('date', $date)
-            ->where('practice_type', 'official')
-            ->whereHas('shots', function ($query) {
-                $query->whereNotNull('result')
-                    ->orWhereNotNull('numeric_score');
-            })
-            ->pluck('user_id')
-            ->map(fn($id) => (int) $id)
-            ->unique()
-            ->values();
-    }
-
-    private function officialSheetRecordUserIds($userIds, string $date, int $sheetNo)
-    {
-        $userIds = collect($userIds)
-            ->filter()
-            ->map(fn($id) => (int) $id)
-            ->unique()
-            ->values();
-
-        if ($userIds->isEmpty()) {
-            return collect();
-        }
-
-        return Record::whereIn('user_id', $userIds)
-            ->where('date', $date)
-            ->where('practice_type', 'official')
             ->where('official_sheet_no', $sheetNo)
+            ->when($enteredOnly, fn ($query) => $query->whereHas('shots', fn ($shots) => $shots
+                ->whereNotNull('result')->orWhereNotNull('numeric_score')))
             ->pluck('user_id')
             ->map(fn($id) => (int) $id)
             ->unique()
             ->values();
     }
 
-    private function officialDailySummaries($userIds, string $date)
+    private function officialDailySummaries(int $groupId, $userIds, string $date)
     {
         $userIds = collect($userIds)
             ->filter()
@@ -2019,9 +1908,9 @@ class GroupRecordController extends Controller
         }
 
         return Record::with('shots')
+            ->officialForGroup($groupId)
             ->whereIn('user_id', $userIds)
             ->where('date', $date)
-            ->where('practice_type', 'official')
             ->get()
             ->groupBy('user_id')
             ->map(function ($records) {
@@ -2036,29 +1925,11 @@ class GroupRecordController extends Controller
             });
     }
 
-    private function historicalGroupUserIds(int $groupId)
-    {
-        return DB::table('group_user')
-            ->join('users', 'users.id', '=', 'group_user.user_id')
-            ->where('group_user.group_id', $groupId)
-            ->where('users.is_admin', false)
-            ->pluck('group_user.user_id')
-            ->map(fn($id) => (int) $id)
-            ->unique()
-            ->values();
-    }
-
-    private function recordHasEnteredShots(Record $record): bool
-    {
-        return $record->shots
-            ->contains(fn($shot) => !is_null($shot->result) || !is_null($shot->numeric_score));
-    }
-
     private function officialSheetNos($groupId, string $date, $groupUserIds)
     {
-        $recordSheetNos = Record::whereIn('user_id', $groupUserIds)
+        $recordSheetNos = Record::officialForGroup($groupId)
+            ->whereIn('user_id', $groupUserIds)
             ->where('date', $date)
-            ->where('practice_type', 'official')
             ->pluck('official_sheet_no')
             ->filter()
             ->values();
@@ -2079,15 +1950,28 @@ class GroupRecordController extends Controller
     private function officialSlotsFromRecordSnapshots($tateRecords, int $fallbackTateSize, bool $compactEmptySlots): array
     {
         $tateRecords = collect($tateRecords)
-            ->filter(fn($record) => !is_null($record->lineup_position))
+            ->sortBy('id')
+            ->unique('user_id')
             ->values();
         $snapshotTateSize = max(1, (int) ($tateRecords->pluck('lineup_tate_size')->filter()->first() ?? $fallbackTateSize));
-        $maxPosition = max((int) $tateRecords->max('lineup_position'), $snapshotTateSize);
+        $positions = $tateRecords->where('lineup_position', '>', 0)->unique('lineup_position')->keyBy('lineup_position');
+        $positionedIds = $positions->pluck('id');
+        $nextPosition = 1;
+
+        foreach ($tateRecords->whereNotIn('id', $positionedIds) as $record) {
+            while ($positions->has($nextPosition)) {
+                $nextPosition++;
+            }
+
+            $positions->put($nextPosition, $record);
+        }
+
+        $maxPosition = max((int) $positions->keys()->max(), $snapshotTateSize);
         $totalSlots = (int) ceil($maxPosition / $snapshotTateSize) * $snapshotTateSize;
         $slots = collect();
 
         for ($pos = 1; $pos <= $totalSlots; $pos++) {
-            $record = $tateRecords->firstWhere('lineup_position', $pos);
+            $record = $positions->get($pos);
 
             $slots->push((object) [
                 'position' => $pos,
@@ -2178,7 +2062,7 @@ class GroupRecordController extends Controller
         );
     }
 
-    private function officialTateDisplayOffset($groupUserIds, string $date, int $activeSheetNo, $tates): int
+    private function officialTateDisplayOffset(int $groupId, $groupUserIds, string $date, int $activeSheetNo, $tates): int
     {
         $tates = collect($tates);
 
@@ -2186,9 +2070,9 @@ class GroupRecordController extends Controller
             return 0;
         }
 
-        $priorTateNos = Record::whereIn('user_id', $groupUserIds)
+        $priorTateNos = Record::officialForGroup($groupId)
+            ->whereIn('user_id', $groupUserIds)
             ->where('date', $date)
-            ->where('practice_type', 'official')
             ->where('official_sheet_no', '<', $activeSheetNo)
             ->pluck('tate_no')
             ->unique()
@@ -2198,20 +2082,19 @@ class GroupRecordController extends Controller
             return 0;
         }
 
-        return Record::whereIn('user_id', $groupUserIds)
+        return Record::officialForGroup($groupId)
+            ->whereIn('user_id', $groupUserIds)
             ->where('date', $date)
-            ->where('practice_type', 'official')
             ->where('official_sheet_no', '<', $activeSheetNo)
             ->get(['official_sheet_no', 'tate_no'])
             ->unique(fn($record) => $record->official_sheet_no . '-' . $record->tate_no)
             ->count();
     }
 
-    private function normalizeOfficialTateNos(string $date, $groupUserIds): void
+    private function normalizeOfficialTateNos(int $groupId, string $date): void
     {
-        $sheetTates = Record::whereIn('user_id', $groupUserIds)
+        $sheetTates = Record::officialForGroup($groupId)
             ->where('date', $date)
-            ->where('practice_type', 'official')
             ->get(['official_sheet_no', 'tate_no'])
             ->filter(fn($record) => (int) $record->official_sheet_no > 0 && (int) $record->tate_no > 0)
             ->unique(fn($record) => $record->official_sheet_no . '-' . $record->tate_no)
@@ -2238,11 +2121,10 @@ class GroupRecordController extends Controller
             return;
         }
 
-        DB::transaction(function () use ($groupUserIds, $date, $sheetTates) {
+        DB::transaction(function () use ($groupId, $date, $sheetTates) {
             foreach ($sheetTates as $index => $sheetTate) {
-                Record::whereIn('user_id', $groupUserIds)
+                Record::officialForGroup($groupId)
                     ->where('date', $date)
-                    ->where('practice_type', 'official')
                     ->where('official_sheet_no', $sheetTate->official_sheet_no)
                     ->where('tate_no', $sheetTate->tate_no)
                     ->update([
@@ -2252,9 +2134,8 @@ class GroupRecordController extends Controller
             }
 
             foreach ($sheetTates as $index => $sheetTate) {
-                Record::whereIn('user_id', $groupUserIds)
+                Record::officialForGroup($groupId)
                     ->where('date', $date)
-                    ->where('practice_type', 'official')
                     ->where('official_sheet_no', $sheetTate->official_sheet_no)
                     ->where('tate_no', -($index + 1))
                     ->update([
@@ -2304,9 +2185,9 @@ class GroupRecordController extends Controller
         $userIds = $placedMembers->pluck('user_id')->values();
         $groupUserIds = $activeGroupUserIds;
 
-        $tates = Record::whereIn('user_id', $groupUserIds)
+        $tates = Record::officialForGroup($group->id)
+            ->whereIn('user_id', $groupUserIds)
             ->where('date', $date)
-            ->where('practice_type', 'official')
             ->where('official_sheet_no', $sheetNo)
             ->pluck('tate_no')
             ->unique()
@@ -2316,12 +2197,12 @@ class GroupRecordController extends Controller
             return;
         }
 
-        $this->ensureRecordsWithShots($userIds, $date, $tates, 'official', null, $snapshotsByUserId, true, $sheetNo);
+        $this->ensureOfficialRecordsWithShots($group->id, $userIds, $date, $tates, $snapshotsByUserId, true, $sheetNo);
 
-        Record::whereIn('user_id', $groupUserIds)
+        Record::officialForGroup($group->id)
+            ->whereIn('user_id', $groupUserIds)
             ->whereNotIn('user_id', $userIds)
             ->where('date', $date)
-            ->where('practice_type', 'official')
             ->where('official_sheet_no', $sheetNo)
             ->whereIn('tate_no', $tates)
             ->update([
@@ -2362,7 +2243,7 @@ class GroupRecordController extends Controller
 
     private function nextOfficialRecordAfter(?Record $record, $excludedRecordIds): ?Record
     {
-        if (!$record) {
+        if (!$record?->group_id) {
             return null;
         }
 
@@ -2375,9 +2256,10 @@ class GroupRecordController extends Controller
         $tateNo = (int) $record->tate_no;
 
         return Record::with('shots')
+            ->officialForGroup($record->group_id)
+            ->forCurrentGroupMembers($record->group_id)
             ->where('user_id', $record->user_id)
             ->where('date', $record->date)
-            ->where('practice_type', 'official')
             ->where('id', '<>', $record->id)
             ->when($excludedRecordIds->isNotEmpty(), fn($query) => $query->whereNotIn('id', $excludedRecordIds))
             ->where(function ($query) use ($sheetNo, $tateNo) {
@@ -2423,8 +2305,15 @@ class GroupRecordController extends Controller
         return $record->load('shots');
     }
 
-    private function ensureRecordsWithShots($userIds, $date, $tateNos, string $practiceType = 'official', ?int $matchTeamId = null, $lineupSnapshotsByUserId = null, bool $overwriteSnapshot = false, int $officialSheetNo = 1): void
-    {
+    private function ensureOfficialRecordsWithShots(
+        int $groupId,
+        $userIds,
+        string $date,
+        $tateNos,
+        $lineupSnapshotsByUserId,
+        bool $overwriteSnapshot,
+        int $officialSheetNo
+    ): void {
         $userIds = collect($userIds)->values();
         $tateNos = collect($tateNos)->values();
         $lineupSnapshotsByUserId = collect($lineupSnapshotsByUserId);
@@ -2434,11 +2323,10 @@ class GroupRecordController extends Controller
         }
 
         // ===== 既存Recordをまとめて取得 =====
-        $existingRecords = Record::whereIn('user_id', $userIds)
+        $existingRecords = Record::officialForGroup($groupId)
+            ->whereIn('user_id', $userIds)
             ->where('date', $date)
-            ->where('practice_type', $practiceType)
-            ->when($practiceType === 'official', fn($q) => $q->where('official_sheet_no', $officialSheetNo))
-            ->when($matchTeamId, fn($q) => $q->where('match_team_id', $matchTeamId))
+            ->where('official_sheet_no', $officialSheetNo)
             ->whereIn('tate_no', $tateNos)
             ->get();
 
@@ -2460,9 +2348,9 @@ class GroupRecordController extends Controller
                         'user_id' => $userId,
                         'date' => $date,
                         'tate_no' => $tateNo,
-                        'practice_type' => $practiceType,
-                        'official_sheet_no' => $practiceType === 'official' ? $officialSheetNo : 1,
-                        'match_team_id' => $matchTeamId,
+                        'practice_type' => 'official',
+                        'official_sheet_no' => $officialSheetNo,
+                        'group_id' => $groupId,
                         'lineup_position' => $snapshot['position'] ?? null,
                         'lineup_tate_size' => $snapshot['tate_size'] ?? null,
                         'created_at' => $now,
@@ -2491,11 +2379,10 @@ class GroupRecordController extends Controller
         }
 
         // ===== Recordを再取得 =====
-        $records = Record::whereIn('user_id', $userIds)
+        $records = Record::officialForGroup($groupId)
+            ->whereIn('user_id', $userIds)
             ->where('date', $date)
-            ->where('practice_type', $practiceType)
-            ->when($practiceType === 'official', fn($q) => $q->where('official_sheet_no', $officialSheetNo))
-            ->when($matchTeamId, fn($q) => $q->where('match_team_id', $matchTeamId))
+            ->where('official_sheet_no', $officialSheetNo)
             ->whereIn('tate_no', $tateNos)
             ->get();
 

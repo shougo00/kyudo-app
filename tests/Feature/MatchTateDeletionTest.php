@@ -8,12 +8,13 @@ use App\Models\Record;
 use App\Models\Shot;
 use App\Models\User;
 
-function createOfficialRecordForMatchTateDeletion(User $user, string $date, int $tateNo, ?string $result = null): Record
+function createOfficialRecordForMatchTateDeletion(Group $group, User $user, string $date, int $tateNo, ?string $result = null): Record
 {
     $record = Record::create([
         'user_id' => $user->id,
         'date' => $date,
         'tate_no' => $tateNo,
+        'group_id' => $group->id,
         'practice_type' => 'official',
         'official_sheet_no' => 1,
     ]);
@@ -59,8 +60,8 @@ function createMatchTeamForTateDeletion(string $date, string $inviteCode): array
 it('deletes only the latest unscored match tate', function () {
     $date = '2026-08-02';
     [$host, $member, $group, $team] = createMatchTeamForTateDeletion($date, '7301');
-    $firstRecord = createOfficialRecordForMatchTateDeletion($member, $date, 1, 'hit');
-    $secondRecord = createOfficialRecordForMatchTateDeletion($member, $date, 2);
+    $firstRecord = createOfficialRecordForMatchTateDeletion($group, $member, $date, 1, 'hit');
+    $secondRecord = createOfficialRecordForMatchTateDeletion($group, $member, $date, 2);
 
     MatchTeamMember::create([
         'match_team_id' => $team->id,
@@ -120,8 +121,8 @@ it('deletes only the latest unscored match tate', function () {
 it('does not delete the latest match tate after a score is entered', function () {
     $date = '2026-08-02';
     [$host, $member, $group, $team] = createMatchTeamForTateDeletion($date, '7302');
-    $firstRecord = createOfficialRecordForMatchTateDeletion($member, $date, 1, 'hit');
-    $secondRecord = createOfficialRecordForMatchTateDeletion($member, $date, 2, 'miss');
+    $firstRecord = createOfficialRecordForMatchTateDeletion($group, $member, $date, 1, 'hit');
+    $secondRecord = createOfficialRecordForMatchTateDeletion($group, $member, $date, 2, 'miss');
 
     foreach ([1 => $firstRecord, 2 => $secondRecord] as $tateNo => $record) {
         MatchTeamMember::create([

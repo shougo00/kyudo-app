@@ -33,7 +33,7 @@ it('rejects official record assignment to a self team without changing existing 
     ]);
     $officialRecord = Record::create([
         'user_id' => $this->member->id, 'date' => $date, 'practice_type' => 'official',
-        'tate_no' => 1, 'official_sheet_no' => 1,
+        'group_id' => $this->group->id, 'tate_no' => 1, 'official_sheet_no' => 1,
     ]);
     $payload = ['date' => $date, 'tate_no' => 1, 'position' => 1, 'record_id' => $officialRecord->id];
 
@@ -72,6 +72,7 @@ it('marks only dates with assignments or scored legacy records in the calendar s
     $team->tateMetas()->create(['date' => '2026-09-05', 'tate_no' => 1, 'elapsed_seconds' => 30]);
     $linkedRecord = Record::create([
         'user_id' => $this->member->id, 'date' => '2026-09-06', 'practice_type' => $scope, 'tate_no' => 1,
+        'group_id' => $scope === 'official' ? $this->group->id : null,
     ]);
     $team->members()->create([
         'date' => '2026-09-06', 'user_id' => $this->member->id, 'tate_no' => 1,

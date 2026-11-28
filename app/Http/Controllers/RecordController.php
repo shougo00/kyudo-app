@@ -87,6 +87,7 @@ class RecordController extends Controller
         $maxTate = Record::where('user_id', auth()->id())
             ->where('date', $date)
             ->where('practice_type', $practiceType) // ←ここ重要
+            ->whereNull('group_id')
             ->max('tate_no');
 
         $newTate = $maxTate ? $maxTate + 1 : 1; // 練習タイプごとに1立目から
@@ -116,7 +117,8 @@ class RecordController extends Controller
     }
     public function updateShot(Request $request, $id, ShotUpdater $updater)
     {
-        $shot = Shot::findOrFail($id);
+        $shot = Shot::whereHas('record', fn ($query) => $query->where('user_id', auth()->id()))
+            ->findOrFail($id);
 
         $values = $request->validate([
             'result' => ['nullable', 'in:hit,miss'],
@@ -129,7 +131,7 @@ class RecordController extends Controller
     // 立削除
     public function destroy($id)
     {
-        $record = Record::where('user_id', auth()->id())->findOrFail($id);
+        $record = Record::where('user_id', auth()->id())->whereNull('group_id')->findOrFail($id);
 
         $date = $record->date;
         $practiceType = $record->practice_type;
@@ -142,6 +144,7 @@ class RecordController extends Controller
 
         // 残った立番号を詰める
         $remainingRecords = Record::where('user_id', auth()->id())
+            ->whereNull('group_id')
             ->where('date', $date)
             ->where('practice_type', $practiceType)
             ->orderBy('tate_no')
@@ -198,11 +201,13 @@ class RecordController extends Controller
         $prevMonth = $current->copy()->subMonth()->format('Y-m');
         $nextMonth = $current->copy()->addMonth()->format('Y-m');
 
-        // データ取得（今月）
-        $records = Record::with('shots')
+        $historyRecords = Record::with('shots')
             ->where('user_id', $userId)
+            ->whereIn('practice_type', ['official', 'self']);
+
+        // データ取得（今月）
+        $records = (clone $historyRecords)
             ->whereBetween('date', [$start, $end])
-            ->whereIn('practice_type', ['official', 'self'])
             ->get();
 
         // 共通計算
@@ -232,10 +237,8 @@ class RecordController extends Controller
 
         // ===== 今日 =====
         $today = now()->format('Y-m-d');
-        $todayRecords = Record::with('shots')
-            ->where('user_id', $userId)
+        $todayRecords = (clone $historyRecords)
             ->where('date', $today)
-            ->whereIn('practice_type', ['official', 'self'])
             ->get();
 
         $todayOfficial = $calc($todayRecords->where('practice_type','official'));
@@ -257,10 +260,8 @@ class RecordController extends Controller
         $yearStart = $year . '-01-01';
         $yearEnd   = $year . '-12-31';
 
-        $yearRecords = Record::with('shots')
-            ->where('user_id', $userId)
+        $yearRecords = (clone $historyRecords)
             ->whereBetween('date', [$yearStart, $yearEnd])
-            ->whereIn('practice_type', ['official', 'self'])
             ->get();
 
         $yearOfficial = $calc($yearRecords->where('practice_type','official'));

@@ -46,6 +46,7 @@ it('renders official daily summaries from the bottom name row', function () {
             'user_id' => $member->id,
             'date' => $date,
             'tate_no' => 1,
+            'group_id' => $group->id,
             'practice_type' => 'official',
             'official_sheet_no' => 1,
             'lineup_position' => 1,

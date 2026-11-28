@@ -27,6 +27,7 @@ beforeEach(function () {
     ]);
     $this->record = Record::create([
         'user_id' => $this->archer->id, 'date' => '2026-10-26', 'tate_no' => 6,
+        'group_id' => $this->group->id,
         'practice_type' => 'official', 'official_sheet_no' => 2,
     ]);
     $this->shot = Shot::create(['record_id' => $this->record->id, 'shot_no' => 3, 'result' => null]);

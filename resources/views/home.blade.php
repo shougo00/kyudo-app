@@ -90,7 +90,7 @@
             <div class="d-flex align-items-center justify-content-between">
                 <div class="d-flex align-items-center">
                     <strong>{{ $record->tate_no }}立目</strong>
-                    @if($canManageTates)
+                    @if($canManageTates && is_null($record->group_id))
                         <button class="delete-record ms-2" data-id="{{ $record->id }}" title="立を削除">
                             <i class="fas fa-trash-alt"></i>
                         </button>

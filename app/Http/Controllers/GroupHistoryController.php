@@ -90,6 +90,7 @@ class GroupHistoryController extends Controller
             $memberIds = $members->pluck('id');
 
             $rankingSourceRecords = Record::with('shots')
+                ->withOfficialFromGroup($group->id)
                 ->whereIn('user_id', $memberIds)
                 ->whereBetween('date', [$rangeStart, $rangeEnd])
                 ->whereIn('practice_type', array_keys($availableScoreTypes))
@@ -242,6 +243,7 @@ class GroupHistoryController extends Controller
         $memberIds = $monthlyMembers->pluck('id');
 
         $monthlySourceRecords = Record::with('shots')
+            ->withOfficialFromGroup($group->id)
             ->whereIn('user_id', $memberIds)
             ->whereYear('date', $currentMonth->year)
             ->whereMonth('date', $currentMonth->month)

@@ -15,6 +15,10 @@ class ShotUpdater
 {
     public function groupIdFor(Record $record): ?int
     {
+        if ($record->practice_type === 'official') {
+            return $record->group_id === null ? null : (int) $record->group_id;
+        }
+
         $groupId = MatchTeam::withTrashed()
             ->whereHas('members', fn ($query) => $query->where('official_record_id', $record->id))
             ->value('group_id');

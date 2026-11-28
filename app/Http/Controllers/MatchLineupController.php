@@ -312,7 +312,7 @@ class MatchLineupController extends Controller
         $linkedRecordIds = MatchTeamMember::where('match_team_id', $team->id)
             ->where('date', $validated['date'])
             ->where('tate_no', $validated['tate_no'])
-            ->whereNotNull('official_record_id')
+            ->whereHas('officialRecord', fn ($query) => $query->linkedToMatchScope($team->group_id, $team->record_scope))
             ->pluck('official_record_id');
         $tateShots = Shot::whereHas('record', function ($query) use ($team, $validated, $linkedRecordIds) {
             $query->where('date', $validated['date'])
@@ -505,7 +505,7 @@ class MatchLineupController extends Controller
         $linkedOfficialRecordIds = MatchTeamMember::where('match_team_id', $team->id)
             ->where('date', $date)
             ->where('tate_no', $tateNo)
-            ->whereNotNull('official_record_id')
+            ->whereHas('officialRecord', fn ($query) => $query->linkedToMatchScope($team->group_id, $team->record_scope))
             ->pluck('official_record_id');
 
         if ($linkedOfficialRecordIds->isNotEmpty() && $this->recordIdsHaveEnteredScore($linkedOfficialRecordIds)) {

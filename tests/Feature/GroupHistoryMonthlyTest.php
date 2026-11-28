@@ -252,11 +252,12 @@ it('ranks monthly print rows inside each gender section when using the gender fo
     ]);
     $group->users()->attach([$host->id, $maleLow->id, $maleHigh->id, $femaleLow->id, $femaleHigh->id]);
 
-    $createRecord = function (User $user, array $results) {
+    $createRecord = function (User $user, array $results) use ($group) {
         $record = Record::create([
             'user_id' => $user->id,
             'date' => '2026-07-05',
             'tate_no' => 1,
+            'group_id' => $group->id,
             'practice_type' => 'official',
         ]);
 
@@ -366,11 +367,12 @@ it('shows monthly print ranks by total hit rate only when enabled', function () 
     ]);
     $group->users()->attach([$host->id, $lowRateMember->id, $highRateMember->id, $sameLowRateMember->id]);
 
-    $createRecord = function (User $user, array $results) {
+    $createRecord = function (User $user, array $results) use ($group) {
         $record = Record::create([
             'user_id' => $user->id,
             'date' => '2026-07-05',
             'tate_no' => 1,
+            'group_id' => $group->id,
             'practice_type' => 'official',
         ]);
 

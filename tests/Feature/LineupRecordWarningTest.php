@@ -171,6 +171,7 @@ it('uses the selected official sheet when marking lineup members with entered re
         'user_id' => $member->id,
         'date' => $date,
         'tate_no' => 1,
+        'group_id' => $group->id,
         'practice_type' => 'official',
         'official_sheet_no' => 1,
     ]);
@@ -228,6 +229,7 @@ it('marks lineup members when the latest official sheet has entered records', fu
         'user_id' => $member->id,
         'date' => $date,
         'tate_no' => 1,
+        'group_id' => $group->id,
         'practice_type' => 'official',
         'official_sheet_no' => 2,
     ]);
@@ -390,6 +392,7 @@ it('shows the first group official shot at the bottom of the vertical record col
         'user_id' => $member->id,
         'date' => $date,
         'tate_no' => 1,
+        'group_id' => $group->id,
         'practice_type' => 'official',
         'official_sheet_no' => 1,
         'lineup_position' => 1,
@@ -825,6 +828,7 @@ it('keeps the selected match team color on official record assignment frames', f
         'user_id' => $member->id,
         'date' => $date,
         'tate_no' => 1,
+        'group_id' => $group->id,
         'practice_type' => 'official',
         'official_sheet_no' => 1,
         'lineup_position' => 1,
@@ -897,6 +901,7 @@ it('fills the next official sheet with one page from the first unentered tate', 
             'user_id' => $member->id,
             'date' => $date,
             'tate_no' => $tateNo,
+            'group_id' => $group->id,
             'practice_type' => 'official',
             'official_sheet_no' => 1,
             'lineup_position' => 1,
@@ -994,6 +999,7 @@ it('shows latest match tate assignments only on the selected official record col
             'user_id' => $latestMember->id,
             'date' => $date,
             'tate_no' => $tateNo,
+            'group_id' => $group->id,
             'practice_type' => 'official',
             'official_sheet_no' => 1,
             'lineup_position' => 2,
@@ -1091,6 +1097,7 @@ it('shows match team timer and add tate controls on the official record screen',
         'user_id' => $member->id,
         'date' => $date,
         'tate_no' => 1,
+        'group_id' => $group->id,
         'practice_type' => 'official',
         'official_sheet_no' => 1,
         'lineup_position' => 1,
@@ -1226,6 +1233,7 @@ it('returns to the official record screen after adding a match tate from the off
         'user_id' => $member->id,
         'date' => $date,
         'tate_no' => 1,
+        'group_id' => $group->id,
         'practice_type' => 'official',
         'official_sheet_no' => 1,
         'lineup_position' => 1,
@@ -1235,6 +1243,7 @@ it('returns to the official record screen after adding a match tate from the off
         'user_id' => $member->id,
         'date' => $date,
         'tate_no' => 2,
+        'group_id' => $group->id,
         'practice_type' => 'official',
         'official_sheet_no' => 1,
         'lineup_position' => 1,
@@ -1304,6 +1313,7 @@ it('does not add a match tate before the current team tate has any score entered
         'user_id' => $member->id,
         'date' => $date,
         'tate_no' => 1,
+        'group_id' => $group->id,
         'practice_type' => 'official',
         'official_sheet_no' => 1,
         'lineup_position' => 1,
@@ -1356,7 +1366,7 @@ it('does not add a match tate before the current team tate has any score entered
     ]);
 });
 
-it('keeps entered official records for members who left the group while hiding them from lineup settings', function () {
+it('hides records and lineup slots for a former member', function () {
     $date = '2026-07-25';
     $host = User::factory()->create([
         'name' => 'Host',
@@ -1404,6 +1414,7 @@ it('keeps entered official records for members who left the group while hiding t
         'user_id' => $formerMember->id,
         'date' => $date,
         'tate_no' => 1,
+        'group_id' => $group->id,
         'practice_type' => 'official',
         'official_sheet_no' => 1,
         'lineup_position' => 2,
@@ -1423,7 +1434,7 @@ it('keeps entered official records for members who left the group while hiding t
     $this->actingAs($host)
         ->get("/group/{$group->id}/records?date={$date}")
         ->assertOk()
-        ->assertSee('Former Member');
+        ->assertDontSee('Former Member');
 
     $this->actingAs($host)
         ->get("/group/{$group->id}/lineup?date={$date}")
@@ -1479,6 +1490,7 @@ it('hides entered official records for active members removed from the lineup', 
         'user_id' => $removedMember->id,
         'date' => $date,
         'tate_no' => 1,
+        'group_id' => $group->id,
         'practice_type' => 'official',
         'official_sheet_no' => 1,
         'lineup_position' => 2,
@@ -1555,6 +1567,7 @@ it('keeps saved previous sheet records for active members later removed from the
             'user_id' => $member->id,
             'date' => $date,
             'tate_no' => 1,
+            'group_id' => $group->id,
             'practice_type' => 'official',
             'official_sheet_no' => 1,
             'lineup_position' => $position,
@@ -1599,7 +1612,7 @@ it('keeps saved previous sheet records for active members later removed from the
         ->assertDontSee('Removed After Sheet Switch');
 });
 
-it('shows soft-deleted group members only on official records when they have entered official scores', function () {
+it('excludes soft-deleted group members from records, lineups and history', function () {
     $date = '2026-07-25';
     $host = User::factory()->create([
         'name' => 'Host',
@@ -1640,6 +1653,7 @@ it('shows soft-deleted group members only on official records when they have ent
         'user_id' => $formerMember->id,
         'date' => $date,
         'tate_no' => 1,
+        'group_id' => $group->id,
         'practice_type' => 'official',
         'official_sheet_no' => 1,
         'lineup_position' => 2,
@@ -1659,7 +1673,7 @@ it('shows soft-deleted group members only on official records when they have ent
     $this->actingAs($host)
         ->get("/group/{$group->id}/records?date={$date}")
         ->assertOk()
-        ->assertSee('Former Soft Deleted');
+        ->assertDontSee('Former Soft Deleted');
 
     $this->actingAs($host)
         ->get("/group/{$group->id}/lineup?date={$date}")
@@ -1677,7 +1691,7 @@ it('shows soft-deleted group members only on official records when they have ent
         ->assertDontSee('Former Soft Deleted');
 });
 
-it('keeps former member slots on unentered official tates when compacting empty slots', function () {
+it('omits former member slots when compacting empty slots', function () {
     $date = '2026-07-25';
     $host = User::factory()->create([
         'name' => 'Host',
@@ -1726,6 +1740,7 @@ it('keeps former member slots on unentered official tates when compacting empty 
             'user_id' => $activeMember->id,
             'date' => $date,
             'tate_no' => $tateNo,
+            'group_id' => $group->id,
             'practice_type' => 'official',
             'official_sheet_no' => 1,
             'lineup_position' => 1,
@@ -1743,6 +1758,7 @@ it('keeps former member slots on unentered official tates when compacting empty 
             'user_id' => $formerMember->id,
             'date' => $date,
             'tate_no' => $tateNo,
+            'group_id' => $group->id,
             'practice_type' => 'official',
             'official_sheet_no' => 1,
             'lineup_position' => 2,
@@ -1764,10 +1780,10 @@ it('keeps former member slots on unentered official tates when compacting empty 
         ->get("/group/{$group->id}/records?date={$date}&compact_empty_slots=1");
 
     $response->assertOk();
-    expect(substr_count($response->getContent(), 'data-user="' . $formerMember->id . '"'))->toBe(20);
+    $response->assertDontSee('data-user="' . $formerMember->id . '"', false);
 });
 
-it('keeps former member official records visible when no active lineup member remains', function () {
+it('hides former member scores even when no active lineup member remains', function () {
     $date = '2026-07-25';
     $host = User::factory()->create([
         'name' => 'Host',
@@ -1803,6 +1819,7 @@ it('keeps former member official records visible when no active lineup member re
         'user_id' => $formerMember->id,
         'date' => $date,
         'tate_no' => 1,
+        'group_id' => $group->id,
         'practice_type' => 'official',
         'official_sheet_no' => 1,
         'lineup_position' => 1,
@@ -1822,6 +1839,5 @@ it('keeps former member official records visible when no active lineup member re
     $this->actingAs($host)
         ->get("/group/{$group->id}/records?date={$date}")
         ->assertOk()
-        ->assertSee('Only Former Member')
-        ->assertDontSee('この日はまだ立順が設定されていません。');
+        ->assertDontSee('Only Former Member');
 });

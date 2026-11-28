@@ -9,12 +9,13 @@ use App\Models\Record;
 use App\Models\Shot;
 use App\Models\User;
 
-function createOfficialRecordForMatchRetention(User $user, string $date, int $tateNo, int $sheetNo, bool $entered = false): Record
+function createOfficialRecordForMatchRetention(Group $group, User $user, string $date, int $tateNo, int $sheetNo, bool $entered = false): Record
 {
     $record = Record::create([
         'user_id' => $user->id,
         'date' => $date,
         'tate_no' => $tateNo,
+        'group_id' => $group->id,
         'practice_type' => 'official',
         'official_sheet_no' => $sheetNo,
     ]);
@@ -75,10 +76,10 @@ it('moves empty official records linked to a match tate onto the next official s
         ]);
 
         foreach (range(1, 4) as $tateNo) {
-            createOfficialRecordForMatchRetention($member, $date, $tateNo, 1, true);
+            createOfficialRecordForMatchRetention($group, $member, $date, $tateNo, 1, true);
         }
 
-        $linkedOfficialRecord = createOfficialRecordForMatchRetention($member, $date, 5, 1, false);
+        $linkedOfficialRecord = createOfficialRecordForMatchRetention($group, $member, $date, 5, 1, false);
         $linkedOfficialRecords->push($linkedOfficialRecord);
 
         MatchTeamMember::create([

@@ -139,11 +139,12 @@ it('shows a combined ranking when both genders are selected', function () {
     ]);
     $group->users()->attach([$host->id, $male->id, $female->id]);
 
-    $createRecord = function (User $user, array $results) {
+    $createRecord = function (User $user, array $results) use ($group) {
         $record = Record::create([
             'user_id' => $user->id,
             'date' => now()->format('Y-m-d'),
             'tate_no' => 1,
+            'group_id' => $group->id,
             'practice_type' => 'official',
         ]);
 
@@ -210,12 +211,13 @@ it('prints filtered ranking results as all male and female tables', function () 
     ]);
     $group->users()->attach([$host->id, $maleHigh->id, $maleLow->id, $femaleHigh->id, $femaleLow->id]);
 
-    $createRecord = function (User $user, string $practiceType, array $results) {
+    $createRecord = function (User $user, string $practiceType, array $results) use ($group) {
         $record = Record::create([
             'user_id' => $user->id,
             'date' => '2026-03-05',
             'tate_no' => 1,
             'practice_type' => $practiceType,
+            'group_id' => $practiceType === 'official' ? $group->id : null,
         ]);
 
         foreach (array_values($results) as $index => $result) {
@@ -288,11 +290,12 @@ it('filters rankings from calendar single-day and range selections', function ()
     ]);
     $group->users()->attach([$host->id, $member->id]);
 
-    $createRecord = function (string $date, array $results) use ($member) {
+    $createRecord = function (string $date, array $results) use ($group, $member) {
         $record = Record::create([
             'user_id' => $member->id,
             'date' => $date,
             'tate_no' => 1,
+            'group_id' => $group->id,
             'practice_type' => 'official',
         ]);
 

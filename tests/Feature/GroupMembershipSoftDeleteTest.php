@@ -45,7 +45,7 @@ it('restores a soft-deleted group membership when a former member rejoins', func
     expect($member->fresh()->groups()->where('groups.id', $group->id)->exists())->toBeTrue();
 });
 
-it('prevents a grouped license user from joining a different group', function () {
+it('allows a grouped license user to join a different group after leaving', function () {
     $host = User::factory()->create([
         'name' => 'Host',
         'username' => 'license-lock-host',
@@ -63,7 +63,7 @@ it('prevents a grouped license user from joining a different group', function ()
     ]);
     $licenseCode = RegistrationLicenseCode::create([
         'code' => 'GROUP-LOCK',
-        'memo' => 'Group lock test',
+        'memo' => 'Group transfer test',
         'group_id' => $licensedGroup->id,
         'is_active' => true,
     ]);
@@ -73,15 +73,23 @@ it('prevents a grouped license user from joining a different group', function ()
         'is_admin' => false,
         'registration_license_code_id' => $licenseCode->id,
     ]);
+    $licensedGroup->users()->attach($member->id);
 
     $this->actingAs($member)
         ->post('/groups/join', [
             'invite_code' => $otherGroup->invite_code,
         ])
         ->assertRedirect()
-        ->assertSessionHas('error', 'このライセンスでは指定されたグループにのみ参加できます。');
+        ->assertSessionHas('error', 'すでに別のグループに参加しています');
 
-    expect($member->fresh()->groups()->where('groups.id', $otherGroup->id)->exists())->toBeFalse();
+    $this->post("/groups/{$licensedGroup->id}/leave")->assertRedirect('/groups');
+    $this->post('/groups/join', ['invite_code' => $otherGroup->invite_code])->assertRedirect('/groups');
+
+    expect($member->groups()->pluck('groups.id')->all())->toBe([$otherGroup->id]);
+    $this->assertDatabaseHas('users', [
+        'id' => $member->id,
+        'registration_license_code_id' => $licenseCode->id,
+    ]);
 });
 
 it('allows a grouped license user to rejoin the licensed group', function () {
@@ -152,7 +160,7 @@ it('prevents a grouped license user from creating a new group', function () {
             'name' => 'Blocked Created Group',
         ])
         ->assertRedirect('/groups')
-        ->assertSessionHas('error', 'このライセンスでは指定されたグループにのみ参加できます。');
+        ->assertSessionHas('error', 'このライセンスではグループを作成できません。');
 
     expect(Group::where('name', 'Blocked Created Group')->exists())->toBeFalse();
 });

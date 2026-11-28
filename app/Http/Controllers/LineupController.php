@@ -57,9 +57,9 @@ class LineupController extends Controller
         ->unique('user_id')
         ->values();
 
-        $officialSheetNos = Record::whereIn('user_id', $activeUserIds)
+        $officialSheetNos = Record::officialForGroup($groupId)
+            ->whereIn('user_id', $activeUserIds)
             ->where('date', $date)
-            ->where('practice_type', 'official')
             ->pluck('official_sheet_no')
             ->filter()
             ->merge(DB::table('official_record_sheets')
@@ -82,9 +82,9 @@ class LineupController extends Controller
             $activeOfficialSheetNo = (int) ($officialSheetNos->max() ?? 1);
         }
 
-        $recordedUserIds = Record::whereIn('user_id', $members->pluck('user_id'))
+        $recordedUserIds = Record::officialForGroup($groupId)
+            ->whereIn('user_id', $members->pluck('user_id'))
             ->where('date', $date)
-            ->where('practice_type', 'official')
             ->where('official_sheet_no', $activeOfficialSheetNo)
             ->whereHas('shots', function ($q) {
                 $q->whereNotNull('result')
