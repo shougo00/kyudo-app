@@ -1790,6 +1790,14 @@ it('keeps former member slots aligned across a compacted official sheet', functi
         $xpath = new DOMXPath($dom);
         $rows = $xpath->query('//div[@class="tate-row"]');
         expect($rows->length)->toBe(5);
+        $missingShots = $xpath->query("//div[@data-user='{$formerMember->id}' and normalize-space(.)='−']");
+        expect($missingShots->length)->toBe(12);
+        foreach ($missingShots as $cell) {
+            expect($cell->hasAttribute('onclick'))->toBeFalse()
+                ->and($cell->getAttribute('class'))->toContain('empty-shot');
+        }
+        expect($xpath->query("//div[@data-user='{$activeMember->id}' and @onclick and @data-id!='' and normalize-space(.)='＋']")->length)->toBe(15);
+        expect($xpath->query("//div[@class='print-shot' and normalize-space(.)='−']")->length)->toBe(12);
         foreach ($rows as $row) {
             $cells = $xpath->query('./div[contains(@class,"user-column")]/div[@data-user]', $row);
             expect(array_map(fn ($cell) => (int) $cell->getAttribute('data-user'), iterator_to_array($cells)))

@@ -1116,7 +1116,8 @@ if (isOfficialRecordPage || isMatchRecordPage) {
                         <div class="shot-btn
                             {{ $shot?->result=='hit'?'shot-hit':'' }}
                             {{ $shot?->result=='miss'?'shot-miss':'' }}
-                            {{ !$shot || ($shot->result==null && !(($activeSheetScoringMode ?? 'hit_miss') === 'numeric' && !is_null($shot?->numeric_score)))?'shot-none':'' }}
+                            {{ !$record ? 'empty-shot' : '' }}
+                            {{ $record && is_null($shot?->result) && !(($activeSheetScoringMode ?? 'hit_miss') === 'numeric' && !is_null($shot?->numeric_score)) ? 'shot-none' : '' }}
                             {{ ($activeSheetScoringMode ?? 'hit_miss') === 'numeric' && !is_null($shot?->numeric_score) ? 'shot-numeric' : '' }}"
                             style="{{ ($activeSheetScoringMode ?? 'hit_miss') === 'numeric' ? $numericShotStyle($shot) : '' }}"
                             data-id="{{ $shot->id ?? '' }}"
@@ -1127,9 +1128,15 @@ if (isOfficialRecordPage || isMatchRecordPage) {
                             @if($latestMatchAssignments->isNotEmpty())
                                 data-official-match-team-counters="{{ $latestMatchAssignments->map(fn($assignment) => $assignment['team_id'] . '-' . $assignment['tate_no'])->implode(',') }}"
                             @endif
-                            {{ !$matchSelection && $canEditGroupRecords ? 'onclick=updateShot(this)' : '' }}>
+                            @if(!$record)
+                                title="この選手の立はありません"
+                            @elseif(!$matchSelection && $canEditGroupRecords)
+                                onclick="updateShot(this)"
+                            @endif>
 
-                            @if(($activeSheetScoringMode ?? 'hit_miss') === 'numeric' && !is_null($shot?->numeric_score))
+                            @if(!$record)
+                                −
+                            @elseif(($activeSheetScoringMode ?? 'hit_miss') === 'numeric' && !is_null($shot?->numeric_score))
                                 {{ $shot->numeric_score }}
                             @elseif($shot?->result=='hit')
                                 <i class="fa-regular fa-circle"></i>
@@ -1446,7 +1453,9 @@ if (isOfficialRecordPage || isMatchRecordPage) {
                                             @endphp
 
                                             <div class="print-shot">
-                                                @if($shot?->result=='hit')
+                                                @if($user && !$record)
+                                                    −
+                                                @elseif($shot?->result=='hit')
                                                     ○
                                                 @elseif($shot?->result=='miss')
                                                     ×
