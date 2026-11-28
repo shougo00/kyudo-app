@@ -114,6 +114,10 @@ class GroupRecordController extends Controller
             ->where('is_admin', false)
             ->pluck('id')
             ->values();
+        $formerGroupUserIds = $matchSelection
+            ? collect()
+            : $this->formerOfficialRecordUserIds($groupId, $date, $activeGroupUserIds);
+        $sheetLookupUserIds = $activeGroupUserIds->merge($formerGroupUserIds);
 
         if ($lineup) {
             $this->syncLineupMembers($lineup, $group);
@@ -157,16 +161,16 @@ class GroupRecordController extends Controller
 
         $userIds = $users->pluck('id');
 
-        $preliminarySheetNos = $this->officialSheetNos($groupId, $date, $activeGroupUserIds);
+        $preliminarySheetNos = $this->officialSheetNos($groupId, $date, $sheetLookupUserIds);
         $this->trimFinalizedOfficialSheets(
             $groupId,
-            $activeGroupUserIds,
+            $sheetLookupUserIds,
             $date,
             (int) ($preliminarySheetNos->max() ?? 1)
         );
         $this->normalizeOfficialTateNos($groupId, $date);
 
-        $sheetNos = $this->officialSheetNos($groupId, $date, $activeGroupUserIds);
+        $sheetNos = $this->officialSheetNos($groupId, $date, $sheetLookupUserIds);
         $requestedSheetNo = $request->filled('sheet_no') ? (int) $request->sheet_no : null;
         $defaultSheetNo = (int) ($sheetNos->max() ?? 1);
 
@@ -186,8 +190,8 @@ class GroupRecordController extends Controller
 
         $isCurrentSheet = $activeSheetNo === (int) ($sheetNos->max() ?? 1);
         $groupUserIds = $isCurrentSheet && $userIds->isNotEmpty()
-            ? $userIds
-            : $this->officialSheetRecordUserIds($groupId, $activeGroupUserIds, $date, $activeSheetNo, $isCurrentSheet);
+            ? $userIds->merge($formerGroupUserIds)
+            : $this->officialSheetRecordUserIds($groupId, $sheetLookupUserIds, $date, $activeSheetNo, $isCurrentSheet);
 
         if ($isCurrentSheet) {
             $this->createInitialOfficialSheetRecordsIfNeeded(
@@ -195,6 +199,7 @@ class GroupRecordController extends Controller
                 $date,
                 $activeSheetNo,
                 $userIds,
+                $groupUserIds,
                 $maxTatesPerPage,
                 $lineupSnapshotsByUserId
             );
@@ -243,9 +248,11 @@ class GroupRecordController extends Controller
             ->where('date', $date)
             ->where('official_sheet_no', $activeSheetNo)
             ->get();
-        $hasEnteredOfficialShots = $recordRows
-            ->contains(fn($record) => $record->shots
+        $enteredRecords = $recordRows
+            ->filter(fn($record) => $record->shots
                 ->contains(fn($shot) => !is_null($shot->result) || !is_null($shot->numeric_score)));
+        $hasEnteredOfficialShots = $enteredRecords->isNotEmpty();
+        $hasFormerRecordsOnCurrentSheet = $isCurrentSheet && $enteredRecords->whereIn('user_id', $formerGroupUserIds)->isNotEmpty();
 
         $records = $recordRows->groupBy('user_id');
         $users = $users
@@ -272,16 +279,25 @@ class GroupRecordController extends Controller
             }
         }
 
-        $officialDailySummaries = $this->officialDailySummaries($groupId, $activeGroupUserIds, $date);
+        $officialDailySummaries = $this->officialDailySummaries($groupId, $sheetLookupUserIds, $date);
 
         $officialTateSlots = collect();
         $officialTateSizes = collect();
         $displayLineupSlots = $this->officialDisplaySlots($lineupSlots, $officialCompactEmptySlots, $tateSize);
         $displayLineupTateSize = $this->officialDisplayTateSize($lineupSlots, $officialCompactEmptySlots, $tateSize);
+
+        if ($hasFormerRecordsOnCurrentSheet) {
+            [$displayLineupSlots, $displayLineupTateSize] = $this->officialSlotsFromRecordSnapshots(
+                $recordRows,
+                $tateSize,
+                $officialCompactEmptySlots
+            );
+        }
+
         foreach ($tates as $tateNo) {
             $tateRecords = $recordRows->where('tate_no', $tateNo);
 
-            if ($isCurrentSheet && $lineupSlots->isNotEmpty()) {
+            if ($isCurrentSheet && ($lineupSlots->isNotEmpty() || $hasFormerRecordsOnCurrentSheet)) {
                 $officialTateSlots->put($tateNo, $displayLineupSlots);
                 $officialTateSizes->put($tateNo, $displayLineupTateSize);
                 continue;
@@ -693,6 +709,7 @@ class GroupRecordController extends Controller
         string $date,
         int $activeSheetNo,
         $userIds,
+        $groupUserIds,
         int $maxTatesPerPage,
         $lineupSnapshotsByUserId
     ): void {
@@ -703,7 +720,7 @@ class GroupRecordController extends Controller
         }
 
         $currentSheetTates = Record::officialForGroup($group->id)
-            ->whereIn('user_id', $userIds)
+            ->whereIn('user_id', $groupUserIds)
             ->where('date', $date)
             ->where('official_sheet_no', $activeSheetNo)
             ->pluck('tate_no')
@@ -1245,14 +1262,8 @@ class GroupRecordController extends Controller
             'scoring_mode' => ['required', 'in:hit_miss,numeric'],
         ]);
 
-        $groupUserIds = Group::findOrFail($groupId)
-            ->users()
-            ->where('is_admin', false)
-            ->pluck('users.id');
-
         $sheetShots = Shot::whereHas('record', fn ($query) => $query
             ->officialForGroup($groupId)
-            ->whereIn('user_id', $groupUserIds)
             ->where('date', $validated['date'])
             ->where('official_sheet_no', $validated['sheet_no']));
 
@@ -1436,16 +1447,16 @@ class GroupRecordController extends Controller
         }
 
         $userIds = $users->pluck('id');
-        $groupUserIds = $activeGroupUserIds;
+        $groupUserIds = $activeGroupUserIds->merge($this->formerOfficialRecordUserIds($groupId, $date, $activeGroupUserIds));
 
-        $sheetNos = $this->officialSheetNos($groupId, $date, $activeGroupUserIds);
+        $sheetNos = $this->officialSheetNos($groupId, $date, $groupUserIds);
         $latestSheetNo = (int) ($sheetNos->max() ?? 1);
 
         if ($activeSheetNo < $latestSheetNo) {
             return redirect("{$redirectPath}?date={$date}&sheet_no={$activeSheetNo}{$compactQuery}");
         }
 
-        $this->trimFinalizedOfficialSheets($groupId, $activeGroupUserIds, $date, $latestSheetNo);
+        $this->trimFinalizedOfficialSheets($groupId, $groupUserIds, $date, $latestSheetNo);
         $this->normalizeOfficialTateNos($groupId, $date);
 
         $currentSheetTates = Record::officialForGroup($groupId)
@@ -1508,10 +1519,6 @@ class GroupRecordController extends Controller
 
         if ($groupId) {
             $this->checkGroupAccess($groupId, $isOfficial, $isOfficial);
-        }
-
-        if ($isOfficial) {
-            abort_unless(Record::officialForGroup($groupId)->forCurrentGroupMembers($groupId)->whereKey($record->id)->exists(), 404);
         }
 
         $values = $request->validate([
@@ -1869,6 +1876,16 @@ class GroupRecordController extends Controller
         $params['return_to'] = $request->input('return_to') === 'match' ? 'match' : 'official';
 
         return '&' . http_build_query($params);
+    }
+
+    private function formerOfficialRecordUserIds(int $groupId, string $date, $activeGroupUserIds)
+    {
+        return Record::officialForGroup($groupId)
+            ->where('date', $date)
+            ->whereNotIn('user_id', $activeGroupUserIds)
+            ->whereHas('shots', fn ($shots) => $shots->whereNotNull('result')->orWhereNotNull('numeric_score'))
+            ->distinct()
+            ->pluck('user_id');
     }
 
     private function officialSheetRecordUserIds(int $groupId, $userIds, string $date, int $sheetNo, bool $enteredOnly)

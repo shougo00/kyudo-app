@@ -1366,7 +1366,7 @@ it('does not add a match tate before the current team tate has any score entered
     ]);
 });
 
-it('hides records and lineup slots for a former member', function () {
+it('keeps a former member in official records and hides them from the lineup', function () {
     $date = '2026-07-25';
     $host = User::factory()->create([
         'name' => 'Host',
@@ -1434,7 +1434,7 @@ it('hides records and lineup slots for a former member', function () {
     $this->actingAs($host)
         ->get("/group/{$group->id}/records?date={$date}")
         ->assertOk()
-        ->assertDontSee('Former Member');
+        ->assertSee('Former Member');
 
     $this->actingAs($host)
         ->get("/group/{$group->id}/lineup?date={$date}")
@@ -1612,7 +1612,7 @@ it('keeps saved previous sheet records for active members later removed from the
         ->assertDontSee('Removed After Sheet Switch');
 });
 
-it('excludes soft-deleted group members from records, lineups and history', function () {
+it('shows scores for soft-deleted members only in official records', function () {
     $date = '2026-07-25';
     $host = User::factory()->create([
         'name' => 'Host',
@@ -1673,7 +1673,7 @@ it('excludes soft-deleted group members from records, lineups and history', func
     $this->actingAs($host)
         ->get("/group/{$group->id}/records?date={$date}")
         ->assertOk()
-        ->assertDontSee('Former Soft Deleted');
+        ->assertSee('Former Soft Deleted');
 
     $this->actingAs($host)
         ->get("/group/{$group->id}/lineup?date={$date}")
@@ -1691,7 +1691,7 @@ it('excludes soft-deleted group members from records, lineups and history', func
         ->assertDontSee('Former Soft Deleted');
 });
 
-it('omits former member slots when compacting empty slots', function () {
+it('keeps former member slots aligned across a compacted official sheet', function () {
     $date = '2026-07-25';
     $host = User::factory()->create([
         'name' => 'Host',
@@ -1780,10 +1780,10 @@ it('omits former member slots when compacting empty slots', function () {
         ->get("/group/{$group->id}/records?date={$date}&compact_empty_slots=1");
 
     $response->assertOk();
-    $response->assertDontSee('data-user="' . $formerMember->id . '"', false);
+    expect(substr_count($response->getContent(), 'data-user="' . $formerMember->id . '"'))->toBe(20);
 });
 
-it('hides former member scores even when no active lineup member remains', function () {
+it('shows former member scores when no active lineup member remains', function () {
     $date = '2026-07-25';
     $host = User::factory()->create([
         'name' => 'Host',
@@ -1839,5 +1839,6 @@ it('hides former member scores even when no active lineup member remains', funct
     $this->actingAs($host)
         ->get("/group/{$group->id}/records?date={$date}")
         ->assertOk()
-        ->assertDontSee('Only Former Member');
+        ->assertSee('Only Former Member')
+        ->assertDontSee('この日はまだ立順が設定されていません。');
 });
